@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+
+def key = file('../signing.jks')      // your own key, never committed; build-apk.sh makes one if it is missing
+
+android {
+    namespace 'app.perch'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'app.perch'
+        minSdk 23
+        targetSdk 34
+        versionCode 4
+        versionName '1.2'
+    }
+    signingConfigs {
+        perch { storeFile key; storePassword 'perchcam'; keyAlias 'perch'; keyPassword 'perchcam' }
+    }
+    buildTypes {
+        debug { if (key.exists()) signingConfig signingConfigs.perch }
+        release { if (key.exists()) signingConfig signingConfigs.perch }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    lint { abortOnError false }
+}

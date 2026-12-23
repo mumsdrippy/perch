@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12332e">
+<title>Perch</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="loading">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l11-6.8a.8.8 0 0 0 0-1.4l-11-6.8a.8.8 0 0 0-1.2.7z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.4v14H7zM13.6 5H17v14h-3.4z" fill="currentColor"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M9 4.5H4.5V9M15 4.5h4.5V9M9 19.5H4.5V15M15 19.5h4.5V15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-light" viewBox="0 0 24 24"><path d="M8 3.5h8v3l-2 3.5v9a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-9L8 6.5zM8 6.5h8M12 12.5v2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15.5" cy="7" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8.5" cy="17" r="2.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 2.5 5 13.5h5.5L9.5 21.5 19 10h-6z" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<form id="login" class="gate" hidden>
+  <img src="icon.svg" alt="" width="72" height="72">
+  <h1>Enter the camera's PIN</h1>
+  <p>The 6 digits are on the camera phone's screen, in the Perch app.</p>
+  <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="PIN" required>
+  <p id="login-msg" class="msg" role="alert"></p>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <h1 id="name"></h1>
+    <p id="status"></p>
+    <a id="chip" href="#power" aria-label="Phone battery"></a>
+    <button id="open-settings" class="icon" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <p id="alert" class="alert" role="alert" hidden></p>
+
+  <main>
+    <section id="deck" aria-label="Video">
+      <div id="view">
+        <video id="video" muted autoplay playsinline disablepictureinpicture></video>
+        <div id="cover" hidden><p id="cover-text"></p><button id="cover-btn" hidden></button></div>
+        <div id="corner">
+          <button id="torch" class="icon" aria-pressed="false" aria-label="Light" title="Light" hidden><svg><use href="#i-light"/></svg></button>
+          <button id="full" class="icon" aria-label="Full screen" title="Full screen"><svg><use href="#i-full"/></svg></button>
+        </div>
+      </div>
+
+      <div id="readout">
+        <p id="clock"></p>
+        <p id="behind"></p>
+        <div id="zoom">
+          <button data-zoom="1" aria-label="Show a longer stretch of time">−</button>
+          <span id="span"></span>
+          <button data-zoom="-1" aria-label="Show a shorter stretch of time">+</button>
+        </div>
+      </div>
+
+      <div id="tape">
+        <canvas id="ruler" tabindex="0" role="slider" aria-label="Moment being shown. Left and right arrows move 10 seconds."></canvas>
+      </div>
+
+      <div id="transport">
+        <button data-step="-120">−2 min</button>
+        <button data-step="-30">−30 s</button>
+        <button data-step="-10">−10 s</button>
+        <button id="play" aria-label="Pause"><svg><use href="#i-pause"/></svg></button>
+        <button data-step="10">+10 s</button>
+        <button id="live">Live</button>
+      </div>
+      <div id="extras">
+        <button id="speed" aria-label="Playback speed">1× speed</button>
+        <button id="saver-btn" aria-pressed="false" hidden>Data saver</button>
+        <button id="save"><svg><use href="#i-save"/></svg>Save footage</button>
+      </div>
+    </section>
+
+    <div id="side">
+      <section id="connect" hidden>
+        <h2>Watch from another device</h2>
+        <div id="connect-on">
+          <div id="qr" role="img" aria-label="Code that opens this camera"></div>
+          <div>
+            <p>On the same Wi-Fi, scan this code or open</p>
+            <p id="address"></p>
+            <p>PIN <b id="show-pin"></b></p>
+            <button id="new-pin" class="plain">Change PIN</button>
+          </div>
+        </div>
+        <p id="connect-off" hidden>This phone is not on Wi-Fi. Connect it to your home Wi-Fi and the address will appear here.</p>
+        <div id="away">
+          <h3>Watch away from home</h3>
+          <p id="away-text"></p>
+          <p id="away-address" hidden></p>
+          <button id="away-btn"></button>
+        </div>
+        <div id="exempt" hidden>
+          <p>Android may stop the camera to save battery when the screen is off.</p>
+          <button id="exempt-btn">Let it keep running</button>
+        </div>
+        <div class="pair">
+          <button id="dark">Black screen</button>
+          <button id="stop">Turn camera off</button>
+        </div>
+      </section>
+
+      <section id="power">
+        <h2>Phone power</h2>
+        <div id="cell"><div id="charge"></div><p id="level"></p><p id="power-state"></p></div>
+        <dl>
+          <div><dt>Charger voltage</dt><dd id="v-charger"></dd></div>
+          <div><dt>Battery voltage</dt><dd id="v-battery"></dd></div>
+          <div><dt>Battery temperature</dt><dd id="v-temp"></dd></div>
+        </dl>
+      </section>
+
+      <section id="recordings">
+        <h2>Recordings</h2>
+        <div id="meter"><i></i></div>
+        <p id="storage"></p>
+        <div id="days">
+          <button id="day-prev" class="icon" aria-label="Earlier day"><svg><use href="#i-prev"/></svg></button>
+          <p id="day" aria-live="polite"></p>
+          <button id="day-next" class="icon" aria-label="Later day"><svg><use href="#i-next"/></svg></button>
+        </div>
+        <ul id="clips"></ul>
+        <button id="more" class="plain" hidden></button>
+      </section>
+    </div>
+  </main>
+</div>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Settings</h2>
+    <fieldset>
+      <legend>Recording</legend>
+      <label class="row switch"><span>Save recordings</span><input type="checkbox" name="record"></label>
+      <label class="row"><span>Each recording lasts</span><select name="clip"></select></label>
+      <label class="row"><span>Wait between recordings</span><select name="pause"></select></label>
+      <label class="stack"><span>Storage limit <output id="limit-out"></output></span><input type="range" name="limit" min="0" step="1"></label>
+      <p id="estimate" class="note"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Picture</legend>
+      <label class="row"><span>Quality</span><select name="quality"><option value="480">Saves space (480p)</option><option value="720">Standard (720p)</option><option value="1080">Sharp (1080p)</option></select></label>
+      <label class="row"><span>Smoothness</span><select name="fps"><option value="10">10 frames a second</option><option value="15">15 frames a second</option><option value="24">24 frames a second</option><option value="30">30 frames a second</option></select></label>
+      <label class="row" id="facing-row"><span>Camera</span><select name="facing"><option value="back">Back</option><option value="front">Front</option></select></label>
+      <label class="row"><span>Turn the picture</span><select name="rotate"><option value="0">No</option><option value="90">90° right</option><option value="180">Upside down</option><option value="270">90° left</option></select></label>
+    </fieldset>
+    <fieldset>
+      <legend>Name</legend>
+      <label class="stack"><span class="sr">Camera name</span><input name="name" maxlength="40" autocomplete="off"></label>
+    </fieldset>
+    <div class="pair"><button value="cancel" formnovalidate>Cancel</button><button value="ok" class="main">Save changes</button></div>
+  </form>
+</dialog>
+
+<dialog id="saver">
+  <form method="dialog">
+    <h2>Save footage</h2>
+    <p>Downloads a video file to this device.</p>
+    <div class="seg" id="side-pick" role="group" aria-label="Which part">
+      <button type="button" data-side="-1" aria-pressed="true">Before</button><button type="button" data-side="0" aria-pressed="false">Around</button><button type="button" data-side="1" aria-pressed="false">After</button>
+    </div>
+    <p id="save-at"></p>
+    <div class="seg" id="len-pick" role="group" aria-label="Length">
+      <button type="button" data-len="30">30 s</button><button type="button" data-len="60">1 min</button><button type="button" data-len="120" aria-pressed="true">2 min</button><button type="button" data-len="300">5 min</button><button type="button" data-len="600">10 min</button>
+    </div>
+    <p id="save-range"></p>
+    <div class="pair"><button value="cancel">Cancel</button><button value="ok" class="main">Save footage</button></div>
+  </form>
+</dialog>
+
+<div id="black" hidden><p>Still watching. Tap to wake.</p></div>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

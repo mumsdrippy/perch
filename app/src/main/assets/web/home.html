@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Perch</title>
+<link rel="stylesheet" href="app.css">
+<style>
+  html, body { background: var(--deck); color: var(--deck-ink); }
+  main.home { display: block; max-width: 520px; margin: auto; min-height: 100vh; padding: 36px 20px 40px; }
+  .home img { display: block; border-radius: 18px; }
+  .home h1 { font-size: 32px; line-height: 1.15; font-weight: 700; margin: 22px 0 8px; max-width: 14ch; }
+  .home p { color: var(--deck-soft); }
+  .home h2 { margin: 40px 0 4px; }
+  .go { display: block; width: 100%; min-height: 64px; margin-top: 26px; border-radius: 14px; background: var(--lamp); color: #2b1f00; font-size: 19px; font-weight: 700; }
+  #found { list-style: none; padding: 0; margin-top: 12px; }
+  #found button { width: 100%; text-align: left; padding: 14px 16px; margin-bottom: 8px; border-radius: 12px; background: var(--deck-2); }
+  #found b { display: block; font-weight: 700; }
+  #found span { color: var(--deck-soft); }
+  #by-hand { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 16px; }
+  #by-hand input { min-width: 0; height: 52px; padding: 0 14px; border-radius: 12px; border: 2px solid var(--deck-2); background: none; color: inherit; }
+  #by-hand input::placeholder { color: var(--deck-soft); opacity: 1; }
+  #by-hand button { height: 52px; padding: 0 20px; border-radius: 12px; background: var(--deck-2); font-weight: 600; }
+  #wrong { color: #ffb9a8; min-height: 1.5em; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main class="home">
+  <img src="icon.svg" width="68" height="68" alt="">
+  <h1>Turn this phone into a home camera</h1>
+  <p>Prop it where it can see, plug it in, and watch from any device on your Wi-Fi.</p>
+  <button class="go" id="start">Use this phone as the camera</button>
+
+  <h2>Watch a camera</h2>
+  <p id="looking">Looking for cameras on this Wi-Fi…</p>
+  <ul id="found"></ul>
+  <form id="by-hand">
+    <input id="addr" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="192.168.1.23:8080" aria-label="Camera address">
+    <button>Open</button>
+  </form>
+  <p id="wrong" role="alert"></p>
+</main>
+<script src="home.js"></script>
+</body>
+</html>

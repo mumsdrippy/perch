@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Perch</string>
+    <color name="deck">#12332e</color>
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/deck</item>
+        <item name="android:colorAccent">#86c7b8</item>
+    </style>
+</resources>

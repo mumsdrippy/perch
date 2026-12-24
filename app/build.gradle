@@ -9,8 +9,8 @@ android {
         applicationId 'app.perch'
         minSdk 23
         targetSdk 34
-        versionCode 4
-        versionName '1.2'
+        versionCode 6
+        versionName '1.4'
     }
     signingConfigs {
         perch { storeFile key; storePassword 'perchcam'; keyAlias 'perch'; keyPassword 'perchcam' }

@@ -1,6 +1,8 @@
 package app.perch;
 
 import android.content.Context;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -8,7 +10,12 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -20,10 +27,13 @@ import android.util.Range;
 import android.util.Size;
 import android.view.OrientationEventListener;
 import android.view.Surface;
+import app.perch.core.Device;
 import app.perch.core.Recorder;
 import app.perch.core.Settings;
+import app.perch.core.Watch;
 import java.nio.ByteBuffer;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Camera into hardware H.264 encoder into Recorder. Everything runs on one background thread.
@@ -61,7 +71,33 @@ final class CameraEngine {
     private volatile String problem = "";
     private volatile boolean torch, hasTorch;
 
-    CameraEngine(Context context, Recorder recorder, Settings set) {
+    // Looking for people. A few times a second one extra picture goes to a reader, and is searched on its own thread.
+    interface WatchMaker { Watch make() throws java.io.IOException; }
+    private static final long LOOK_MS = 400;
+    private final WatchMaker maker;
+    private final HandlerThread watchThread = new HandlerThread("perch-watch", android.os.Process.THREAD_PRIORITY_BACKGROUND);
+    private final Handler watchHandler;
+    private final Watch.Picture picture = new Watch.Picture();
+    private Watch watcher;
+    private ImageReader reader;
+    private boolean readerRefused;
+    private volatile boolean looking;
+    private volatile long lookedAt, lookTook;
+    private volatile String watchProblem = "";
+
+    // Focus. The lens works in dioptres: 0 is far away and nearest is the closest it can go.
+    private volatile boolean canTap, canSlide, focusAuto = true;
+    private volatile float nearest, lens;
+    private volatile String focusResult = "";
+    private int autoMode;
+    private boolean spotting;            // locked on a chosen spot, rather than held at a distance
+    private MeteringRectangle[] spot;
+    private Rect sensor;
+
+    CameraEngine(Context context, Recorder recorder, Settings set, WatchMaker maker) {
+        this.maker = maker;
+        watchThread.start();
+        watchHandler = new Handler(watchThread.getLooper());
         this.context = context;
         this.recorder = recorder;
         this.set = set;
@@ -76,6 +112,7 @@ final class CameraEngine {
     }
 
     String problem() { return problem; }
+    String watchProblem() { return set.watch() ? watchProblem : ""; }
     boolean hasTorch() { return hasTorch; }
     boolean torch() { return torch; }
 
@@ -103,6 +140,7 @@ final class CameraEngine {
                 wanted = false;
                 handler.removeCallbacksAndMessages(null);
                 close();
+                watchThread.quitSafely();
                 thread.quitSafely();
             }
         });
@@ -115,6 +153,7 @@ final class CameraEngine {
                 if (!wanted) return;
                 if (!using.equals(configuration())) {
                     fallback = 0;
+                    readerRefused = false;
                     open();
                 } else {
                     recorder.rotation(turn());
@@ -123,12 +162,157 @@ final class CameraEngine {
         });
     }
 
+    Device.Focus focus() {
+        Device.Focus f = new Device.Focus();
+        f.tap = canTap;
+        f.slide = canSlide;
+        f.auto = focusAuto;
+        f.position = nearest > 0 ? (float) Math.sqrt(Math.max(0, Math.min(1, lens / nearest))) : 0;
+        f.result = focusResult;
+        return f;
+    }
+
+    void focusAuto() {
+        set.setFocus(-1);
+        handler.post(new Runnable() {
+            @Override public void run() {
+                focusAuto = true;
+                spotting = false;
+                focusResult = "";
+                handler.removeCallbacks(missed);
+                repeat();
+            }
+        });
+    }
+
+    void focusAt(final float position) {
+        if (!canSlide) return;
+        set.setFocus(position);
+        handler.post(new Runnable() {
+            @Override public void run() {
+                focusAuto = false;
+                spotting = false;
+                focusResult = "";
+                handler.removeCallbacks(missed);
+                repeat();
+            }
+        });
+    }
+
+    /** x and y run across the picture as the camera films it, before it is turned upright. */
+    void focusOn(final float x, final float y) {
+        if (!canTap) return;
+        focusResult = "searching";
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (session == null || sensor == null) {
+                    focusResult = "missed";
+                    return;
+                }
+                // The picture is the widest band of the sensor that has the picture's shape.
+                float w = sensor.width(), h = sensor.height();
+                float pw = Math.min(w, h * width / height), ph = Math.min(h, w * height / width);
+                int cx = Math.round((w - pw) / 2 + x * pw), cy = Math.round((h - ph) / 2 + y * ph);
+                int half = Math.round(Math.min(pw, ph) * 0.06f);
+                Rect r = new Rect(Math.max(0, cx - half), Math.max(0, cy - half),
+                        Math.min(sensor.width() - 1, cx + half), Math.min(sensor.height() - 1, cy + half));
+                r.offset(sensor.left, sensor.top);
+                spot = new MeteringRectangle[] {new MeteringRectangle(r, MeteringRectangle.METERING_WEIGHT_MAX)};
+                focusAuto = false;
+                spotting = true;
+                listening = false;
+                handler.removeCallbacks(missed);
+                handler.postDelayed(missed, 5000);
+                try {
+                    aim();
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                    session.capture(request.build(), null, handler);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    session.setRepeatingRequest(request.build(), watch, handler);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    request.setTag(START);
+                    session.capture(request.build(), watch, handler);
+                } catch (Exception e) {
+                    fail("The camera stopped. Starting it again.", e);
+                } finally {
+                    if (request != null) {
+                        request.setTag(null);
+                        request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    }
+                }
+            }
+        });
+    }
+
+    /** A spot with no weight means the camera chooses for itself. */
+    private static final MeteringRectangle[] NOWHERE = {new MeteringRectangle(0, 0, 0, 0, MeteringRectangle.METERING_WEIGHT_DONT_CARE)};
+    private static final Object START = "start";
+    private boolean listening;           // the search has begun, so its outcome can be believed
+
+    private final Runnable missed = new Runnable() {
+        @Override public void run() { if (focusResult.equals("searching")) focusResult = "missed"; }
+    };
+
+    private final CameraCaptureSession.CaptureCallback watch = new CameraCaptureSession.CaptureCallback() {
+        @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+            if (s != session) return;
+            Float at = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
+            if (at != null) lens = at;
+            if (!spotting || !focusResult.equals("searching")) return;
+            if (q.getTag() == START) listening = true;
+            Integer af = r.get(CaptureResult.CONTROL_AF_STATE);
+            if (!listening || af == null) return;
+            if (af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED) {
+                focusResult = "sharp";
+                if (canSlide && at != null) set.setFocus(focus().position);      // so a restart comes back to the same distance
+            } else if (af == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+                focusResult = "missed";
+            }
+        }
+    };
+
+    private static boolean has(int[] all, int one) {
+        if (all != null) for (int a : all) if (a == one) return true;
+        return false;
+    }
+
+    private void learnFocus(CameraCharacteristics c) {
+        int[] af = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        Float n = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        Integer regions = c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        nearest = n == null ? 0 : n;
+        sensor = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        canTap = has(af, CaptureRequest.CONTROL_AF_MODE_AUTO) && regions != null && regions > 0 && sensor != null;
+        canSlide = nearest > 0 && has(af, CaptureRequest.CONTROL_AF_MODE_OFF);
+        autoMode = has(af, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO : -1;
+        spotting = false;
+        focusResult = "";
+        focusAuto = !canSlide || set.focus() < 0;
+    }
+
+    /** Puts the chosen kind of focus into the request. */
+    private void aim() {
+        if (spotting) {
+            request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+            request.set(CaptureRequest.CONTROL_AF_REGIONS, spot);
+        } else {
+            if (canTap) request.set(CaptureRequest.CONTROL_AF_REGIONS, NOWHERE);
+            if (!focusAuto) {
+                float p = Math.max(0, set.focus());
+                request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+                request.set(CaptureRequest.LENS_FOCUS_DISTANCE, nearest * p * p);     // squared: finer steps far away
+            } else if (autoMode >= 0) {
+                request.set(CaptureRequest.CONTROL_AF_MODE, autoMode);
+            }
+        }
+    }
+
     void setTorch(boolean on) {
         torch = on && hasTorch;
         handler.post(new Runnable() { @Override public void run() { repeat(); } });
     }
 
-    private String configuration() { return set.quality() + "/" + set.fps() + "/" + set.front(); }
+    private String configuration() { return set.quality() + "/" + set.fps() + "/" + set.front() + "/" + set.watch(); }
 
     // ---- Which way is up -------------------------------------------------------------------------------------
 
@@ -195,6 +379,9 @@ final class CameraEngine {
         }
         if (surface != null) surface.release();
         surface = null;
+        handler.removeCallbacks(look);
+        if (reader != null) reader.close();
+        reader = null;
     }
 
     private String find(boolean front) throws CameraAccessException {
@@ -236,10 +423,12 @@ final class CameraEngine {
             Boolean flash = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
             hasTorch = flash != null && flash;
             if (!hasTorch) torch = false;
+            learnFocus(c);
             Size size = choose(c);
             width = size.getWidth();
             height = size.getHeight();
             startEncoder(mine);
+            startReader(c, mine);
             cameras.openCamera(id, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice d) {
                     if (mine != run) { d.close(); return; }
@@ -290,6 +479,100 @@ final class CameraEngine {
             if (score > bestScore) { bestScore = score; best = s; }
         }
         return best != null ? best : new Size(640, 480);
+    }
+
+    private void startReader(CameraCharacteristics c, final int mine) {
+        if (!set.watch()) return;
+        watchProblem = "";
+        looking = false;
+        StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Size[] all = map == null || readerRefused ? null : map.getOutputSizes(ImageFormat.YUV_420_888);
+        Size best = null;
+        if (all != null) for (Size s : all) {
+            // The same shape as the video, so that the area means the same place in both.
+            if (s.getWidth() > 1920 || s.getHeight() > 1088 || s.getWidth() % 2 != 0 || s.getHeight() % 2 != 0) continue;
+            if (Math.abs(s.getWidth() / (double) s.getHeight() - width / (double) height) > 0.02) continue;
+            if (best == null || s.getWidth() > best.getWidth()) best = s;
+        }
+        if (best == null) {
+            watchProblem = "This phone's camera cannot record and look for people at the same time. Try another picture quality in Settings.";
+            return;
+        }
+        reader = ImageReader.newInstance(best.getWidth(), best.getHeight(), ImageFormat.YUV_420_888, 2);
+        reader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+            @Override public void onImageAvailable(ImageReader r) {
+                try {
+                    Image i = r.acquireLatestImage();
+                    if (i == null) return;
+                    try { copy(i, picture); } finally { i.close(); }
+                    if (watcher == null) watcher = maker.make();
+                    long t = android.os.SystemClock.elapsedRealtime();
+                    watcher.look(picture, turnNow, System.currentTimeMillis());
+                    lookTook = android.os.SystemClock.elapsedRealtime() - t;
+                } catch (IllegalStateException closed) {
+                    // the camera restarted while this picture was being read
+                } catch (java.io.IOException e) {
+                    watchProblem = "The part that finds people is damaged. Install Perch again.";
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "looking for people", e);
+                } finally {
+                    looking = false;
+                }
+            }
+        }, watchHandler);
+    }
+
+    private volatile int turnNow;
+
+    private final Runnable look = new Runnable() {
+        @Override public void run() {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (session != null && request != null && reader != null && (!looking || now - lookedAt > 8000)) {
+                turnNow = turn();
+                looking = true;
+                lookedAt = now;
+                Surface s = reader.getSurface();
+                request.addTarget(s);
+                try {
+                    session.capture(request.build(), null, handler);
+                } catch (Exception e) {
+                    looking = false;
+                    Log.w(TAG, "picture to search", e);
+                } finally {
+                    request.removeTarget(s);
+                }
+            }
+            handler.postDelayed(this, Math.max(LOOK_MS, Math.min(2000, lookTook * 2)));     // at most half the time, to stay cool
+        }
+    };
+
+    private static void copy(Image i, Watch.Picture p) {
+        int w = i.getWidth(), h = i.getHeight();
+        if (p.w != w || p.h != h) {
+            p.w = w;
+            p.h = h;
+            p.y = new byte[w * h];
+            p.u = new byte[w * h / 4];
+            p.v = new byte[w * h / 4];
+        }
+        plane(i.getPlanes()[0], w, h, p.y);
+        plane(i.getPlanes()[1], w / 2, h / 2, p.u);
+        plane(i.getPlanes()[2], w / 2, h / 2, p.v);
+    }
+
+    private static void plane(Image.Plane a, int w, int h, byte[] out) {
+        ByteBuffer b = a.getBuffer();
+        int row = a.getRowStride(), step = a.getPixelStride(), end = b.limit();
+        byte[] line = new byte[(w - 1) * step + 1];
+        for (int y = 0; y < h; y++) {
+            b.position(y * row);
+            if (step == 1) {
+                b.get(out, y * w, w);
+            } else {
+                b.get(line, 0, Math.min(line.length, end - y * row));
+                for (int x = 0; x < w; x++) out[y * w + x] = line[x * step];
+            }
+        }
     }
 
     private void startEncoder(final int mine) throws Exception {
@@ -374,18 +657,25 @@ final class CameraEngine {
             request.addTarget(surface);
             Range<Integer> r = frameRate(c);
             if (r != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, r);
-            int[] af = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-            if (af != null) for (int m : af) {
-                if (m == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) request.set(CaptureRequest.CONTROL_AF_MODE, m);
-            }
-            camera.createCaptureSession(Collections.singletonList(surface), new CameraCaptureSession.StateCallback() {
+            List<Surface> to = new ArrayList<Surface>();
+            to.add(surface);
+            if (reader != null) to.add(reader.getSurface());
+            final boolean both = reader != null;
+            camera.createCaptureSession(to, new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession s) {
                     if (mine != run) return;
                     session = s;
                     repeat();
+                    handler.removeCallbacks(look);
+                    if (both) handler.postDelayed(look, 1500);
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession s) {
                     if (mine != run) return;
+                    if (both) {                    // recording comes first: carry on without the extra pictures
+                        readerRefused = true;
+                        open();
+                        return;
+                    }
                     fallback++;
                     fail("The camera refused this picture setting. Trying a simpler one.", null);
                 }
@@ -414,7 +704,8 @@ final class CameraEngine {
         if (session == null || request == null) return;
         try {
             if (hasTorch) request.set(CaptureRequest.FLASH_MODE, torch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
-            session.setRepeatingRequest(request.build(), null, handler);
+            aim();
+            session.setRepeatingRequest(request.build(), watch, handler);
         } catch (Exception e) {
             fail("The camera stopped. Starting it again.", e);
         }

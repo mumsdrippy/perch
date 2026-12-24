@@ -41,15 +41,25 @@ public final class Server {
             new ThreadPoolExecutor(2, 40, 30, TimeUnit.SECONDS, new SynchronousQueue<Runnable>());
     private final String localKey;
     private volatile boolean closed;
+    private volatile Relay relay;
+    private final Events events;
+    private final Push push;
 
     private static final class Tries { int count; long until; }
     private final Map<String, Tries> tries = new HashMap<String, Tries>();
 
-    public Server(ClipStore store, Recorder rec, Settings set, Device device, int port) throws IOException {
+    public Server(ClipStore store, Recorder rec, Settings set, Events events, final Push push, Device device, int port) throws IOException {
         this.store = store;
         this.rec = rec;
         this.set = set;
         this.device = device;
+        this.events = events;
+        this.push = push;
+        events.listen(new Events.Listener() {
+            @Override public void alert(final Events.Event e) {
+                if (push.count() > 0) pool.execute(new Runnable() { @Override public void run() { push.send(notice(e)); } });
+            }
+        });
         this.localKey = set.hex(16);
         ServerSocket s = null;
         for (int i = 0; s == null; i++) {
@@ -69,6 +79,8 @@ public final class Server {
         };
         t.start();
     }
+
+    public void use(Relay r) { relay = r; }
 
     public int port() { return socket.getLocalPort(); }
 
@@ -145,7 +157,7 @@ public final class Server {
 
     private static final class Req {
         String method, path, ip;
-        boolean loopback;
+        boolean loopback, relay;
         final Map<String, String> head = new HashMap<String, String>(), q = new HashMap<String, String>();
         long num(String k, long def) {
             try { return Long.parseLong(q.get(k)); } catch (RuntimeException e) { return def; }
@@ -179,11 +191,21 @@ public final class Server {
         c.setSoTimeout(15000);
         c.setTcpNoDelay(true);
         c.setKeepAlive(true);
-        InputStream in = new BufferedInputStream(c.getInputStream());
-        OutputStream out = new BufferedOutputStream(c.getOutputStream(), 32768);
         Req r = new Req();
         r.ip = c.getInetAddress().getHostAddress();
         r.loopback = c.getInetAddress().isLoopbackAddress();
+        serve(new BufferedInputStream(c.getInputStream()), new BufferedOutputStream(c.getOutputStream(), 32768), r);
+    }
+
+    /** Answers a request that arrived through the relay. */
+    void answer(InputStream in, OutputStream out) throws IOException, InterruptedException {
+        Req r = new Req();
+        r.relay = true;
+        r.ip = "relay";
+        serve(in, new BufferedOutputStream(out, 32768), r);
+    }
+
+    private void serve(InputStream in, OutputStream out, Req r) throws IOException, InterruptedException {
         String[] first = line(in).split(" ");
         if (first.length < 2) return;
         r.method = first[0];
@@ -198,7 +220,9 @@ public final class Server {
         }
         // A website cannot point its own domain name at this phone and read the footage through a visitor's browser.
         String host = r.head.get("host");
-        if (host == null || !host.matches("(\\d{1,3}(\\.\\d{1,3}){3}|localhost)(:\\d+)?")) {
+        if (r.relay) {
+            r.ip = "relay " + r.head.get("x-relay-ip");
+        } else if (host == null || !host.matches("(\\d{1,3}(\\.\\d{1,3}){3}|localhost)(:\\d+)?")) {
             text(out, 403, "Open this camera by its address.");
             return;
         }
@@ -260,7 +284,9 @@ public final class Server {
             m.init(new SecretKeySpec(set.secret().getBytes("UTF-8"), "HmacSHA256"));
             StringBuilder s = new StringBuilder();
             // The PIN is part of the signature, so a new PIN signs every device out.
-            for (byte b : m.doFinal((nonce + "/" + set.pin()).getBytes("UTF-8"))) {
+            // Sessions that came through the relay depend on the password instead, and are only good there.
+            String word = nonce.startsWith("R") ? set.password() : set.pin();
+            for (byte b : m.doFinal((nonce + "/" + word).getBytes("UTF-8"))) {
                 s.append(Character.forDigit(b >> 4 & 15, 16)).append(Character.forDigit(b & 15, 16));
             }
             return s.toString();
@@ -281,7 +307,9 @@ public final class Server {
             p = p.trim();
             if (!p.startsWith("perch=")) continue;
             String[] v = p.substring(6).split("\\.");
-            if (v.length == 2 && same(v[1], sign(v[0]))) return v[0].startsWith("L") ? (r.loopback ? 2 : 0) : 1;
+            if (v.length != 2 || !same(v[1], sign(v[0]))) continue;
+            if (r.relay != v[0].startsWith("R")) return 0;
+            return v[0].startsWith("L") ? (r.loopback ? 2 : 0) : 1;
         }
         return 0;
     }
@@ -300,7 +328,9 @@ public final class Server {
                     json(out, 429, "{\"wait\":" + ((t.until - now) / 1000 + 1) + "}");
                     return;
                 }
-                if (!same(r.q.get("pin"), set.pin())) {
+                String given = r.q.get("pin");
+                if (r.relay && given != null) given = given.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+                if (!same(given, r.relay ? set.password().replace("-", "") : set.pin())) {
                     t.count++;
                     if (t.count >= 5) t.until = now + 30000L * (1L << Math.min(6, t.count - 5));
                     json(out, 401, "{\"left\":" + Math.max(0, 5 - t.count) + "}");
@@ -309,9 +339,9 @@ public final class Server {
                 tries.remove(r.ip);
             }
         }
-        String nonce = (local ? "L" : "V") + set.hex(12);
+        String nonce = (local ? "L" : r.relay ? "R" : "V") + set.hex(12);
         json(out, 200, "{\"ok\":true}", "Set-Cookie: perch=" + nonce + "." + sign(nonce)
-                + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
+                + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" + (r.relay ? "; Secure" : ""));
     }
 
     // ---- Routes ----------------------------------------------------------------------------------------------
@@ -329,7 +359,7 @@ public final class Server {
         }
         int who = session(r);
         if (who == 0) {
-            json(out, 401, "{}");
+            json(out, 401, r.relay ? "{\"relay\":true}" : "{}");
             return;
         }
         if (post) {
@@ -341,11 +371,35 @@ public final class Server {
             } else if (p.equals("/api/torch")) {
                 device.setTorch("1".equals(r.q.get("on")));
                 json(out, 200, state(who));
+            } else if (p.equals("/api/focus")) {
+                float x = fraction(r.q.get("x")), y = fraction(r.q.get("y")), at = fraction(r.q.get("at"));
+                if (x >= 0 && y >= 0) device.focusOn(x, y);
+                else if (at >= 0) device.focusAt(at);
+                else device.focusAuto();
+                json(out, 200, state(who));
             } else if (p.equals("/api/pin") && who == 2) {
                 set.newPin();
                 String nonce = "L" + set.hex(12);
                 json(out, 200, "{\"ok\":true}", "Set-Cookie: perch=" + nonce + "." + sign(nonce)
                         + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
+            } else if (p.equals("/api/push")) {
+                boolean good = push.subscribe(r.q.get("endpoint"), r.q.get("p256dh"), r.q.get("auth"));
+                json(out, good ? 200 : 400, "{}");
+                out.flush();
+                if (good) push.send("{\"title\":\"Alerts are on\",\"body\":" + q(set.name() + " will tell you here.") + ",\"t\":0}");
+            } else if (p.equals("/api/push-off")) {
+                push.unsubscribe(String.valueOf(r.q.get("endpoint")));
+                json(out, 200, "{}");
+            } else if (p.equals("/api/relay") && who == 2) {
+                if (!set.setRelay(r.q.get("url") == null ? "" : r.q.get("url"))) {
+                    json(out, 400, "{}");
+                    return;
+                }
+                if (relay != null) relay.changed();
+                json(out, 200, connect());
+            } else if (p.equals("/api/password") && who == 2) {
+                set.newPassword();
+                json(out, 200, connect());
             } else if (p.equals("/api/stop") && who == 2) {
                 json(out, 200, "{\"ok\":true}");
                 out.flush();
@@ -361,6 +415,20 @@ public final class Server {
             json(out, 200, timeline(r.num("from", 0), r.num("to", Long.MAX_VALUE)));
         } else if (p.equals("/api/clips")) {
             json(out, 200, clips(r.num("from", 0), r.num("to", Long.MAX_VALUE)));
+        } else if (p.equals("/api/events")) {
+            StringBuilder s = new StringBuilder("{\"events\":[");
+            for (Events.Event e : events.between(r.num("from", 0), r.num("to", Long.MAX_VALUE))) s.append(s.length() > 11 ? "," : "").append(event(e));
+            json(out, 200, s.append("]}").toString());
+        } else if (p.equals("/api/event.jpg")) {
+            byte[] b;
+            try {
+                b = events.photoOf(r.num("t", 0));
+            } catch (IOException e) {
+                text(out, 404, "Not found");
+                return;
+            }
+            head(out, 200, "image/jpeg", b.length, "Cache-Control: private, max-age=86400");
+            out.write(b);
         } else if (p.equals("/api/stream")) {
             stream(r, out);
         } else if (p.equals("/api/export")) {
@@ -373,7 +441,7 @@ public final class Server {
     }
 
     private void asset(String name, OutputStream out) throws IOException {
-        if (!name.matches("[a-z0-9-]+\\.(html|js|css|woff2|svg|png)")) {
+        if (!name.matches("[a-z0-9-]+\\.(html|js|css|woff2|svg|png|webmanifest)")) {
             text(out, 404, "Not found");
             return;
         }
@@ -393,7 +461,7 @@ public final class Server {
         }
         String type = name.endsWith("html") ? "text/html; charset=utf-8" : name.endsWith("js") ? "text/javascript; charset=utf-8"
                 : name.endsWith("css") ? "text/css; charset=utf-8" : name.endsWith("svg") ? "image/svg+xml"
-                : name.endsWith("png") ? "image/png" : "font/woff2";
+                : name.endsWith("png") ? "image/png" : name.endsWith("webmanifest") ? "application/manifest+json" : "font/woff2";
         head(out, 200, type, b.size(), "Cache-Control: " + (name.endsWith("woff2") ? "max-age=604800" : "no-cache"),
                 "Content-Security-Policy: default-src 'self'; media-src 'self' blob:; img-src 'self' data:; "
                         + "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
@@ -411,15 +479,31 @@ public final class Server {
         return b.append('"').toString();
     }
 
+    /** A number from 0 to 1, or -1 for anything else. */
+    private static float fraction(String s) {
+        try {
+            float f = Float.parseFloat(s);
+            return f >= 0 && f <= 1 ? f : -1;
+        } catch (RuntimeException e) {
+            return -1;
+        }
+    }
+
     private String state(int who) {
         long now = System.currentTimeMillis();
         Device.Battery b = device.battery();
+        Device.Focus f = device.focus();
+        Events.Event last = events.lastAlert();
         long used = store.total();
         return "{\"now\":" + now + ",\"tz\":" + TimeZone.getDefault().getOffset(now) / 60000 + ",\"local\":" + (who == 2)
                 + ",\"problem\":" + q(device.cameraProblem()) + ",\"status\":" + q(rec.status(now))
                 + ",\"next\":" + rec.nextChange() + ",\"newest\":" + store.newest() + ",\"oldest\":" + store.oldest()
                 + ",\"used\":" + used + ",\"room\":" + (used + store.usable()) + ",\"bitrate\":" + rec.bitrate()
                 + ",\"torch\":" + device.torch() + ",\"hasTorch\":" + device.hasTorch() + ",\"hasFront\":" + device.hasFrontCamera()
+                + ",\"focus\":{\"tap\":" + f.tap + ",\"slide\":" + f.slide + ",\"auto\":" + f.auto
+                + ",\"at\":" + String.format(Locale.US, "%.3f", f.position) + ",\"result\":" + q(f.result) + "}"
+                + ",\"watch\":{\"on\":" + set.watch() + ",\"problem\":" + q(device.watchProblem()) + ",\"alert\":" + q(set.alertAnyone() ? "anyone" : "khaki")
+                + ",\"zone\":" + java.util.Arrays.toString(set.zone()) + ",\"last\":" + (last == null ? "null" : event(last)) + ",\"pushKey\":" + q(push.key()) + "}"
                 + ",\"battery\":{\"level\":" + b.level + ",\"status\":" + q(b.status) + ",\"plug\":" + q(b.plug)
                 + ",\"mv\":" + b.millivolts + ",\"chargerMv\":" + b.chargerMillivolts + ",\"temp\":" + b.temperature + "}"
                 + ",\"settings\":{\"name\":" + q(set.name()) + ",\"quality\":" + set.quality() + ",\"fps\":" + set.fps()
@@ -428,12 +512,31 @@ public final class Server {
                 + ",\"limit\":" + set.limitMb() + ",\"bitrate\":" + set.bitrate() + "}}";
     }
 
+    private static String event(Events.Event e) {
+        return "[" + e.time + "," + e.moment() + "," + (e.khaki ? 1 : 0) + "," + (e.alert ? 1 : 0) + "," + e.photo + "]";
+    }
+
+    private String notice(Events.Event e) {
+        Date d = new Date(e.moment());
+        return "{\"title\":" + q((e.khaki ? "Khaki clothing at " : "Someone at ") + set.name())
+                + ",\"body\":" + q("Seen at " + new SimpleDateFormat("HH:mm:ss", Locale.US).format(d) + " on " + new SimpleDateFormat("EEE d MMM", Locale.US).format(d) + ". Tap to watch.")
+                + ",\"t\":" + e.moment() + ",\"id\":" + e.time + "}";
+    }
+
     private String connect() {
         String a = device.address();
-        StringBuilder s = new StringBuilder("{\"away\":" + set.away() + ",\"awayAddress\":" + q(device.awayAddress()) + ",\"address\":" + q(a) + ",\"pin\":" + q(set.pin()) + ",\"qr\":[");
-        String[] rows = a.isEmpty() ? null : Qr.encode(a + "/#" + set.pin());
+        String u = set.relayUrl();
+        return "{\"away\":" + set.away() + ",\"awayAddress\":" + q(device.awayAddress()) + ",\"address\":" + q(a)
+                + ",\"pin\":" + q(set.pin()) + ",\"qr\":" + qr(a.isEmpty() ? null : a + "/#" + set.pin())
+                + ",\"relay\":" + q(u) + ",\"relayStatus\":" + q(relay == null ? "off" : relay.status()) + ",\"password\":" + q(set.password())
+                + ",\"relayQr\":" + qr(u.isEmpty() ? null : u + "/#" + set.password()) + "}";
+    }
+
+    private static String qr(String text) {
+        String[] rows = text == null ? null : Qr.encode(text);
+        StringBuilder s = new StringBuilder("[");
         if (rows != null) for (int i = 0; i < rows.length; i++) s.append(i > 0 ? "," : "").append(q(rows[i]));
-        return s.append("]}").toString();
+        return s.append("]").toString();
     }
 
     /** Spans of footage as [start, end, recorded, turn], with back-to-back clips joined. */

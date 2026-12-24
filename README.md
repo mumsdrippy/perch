@@ -20,6 +20,10 @@ After the phone restarts, open Perch and turn the camera on again. Android does 
 - Footage is in the app's own folder. Uninstalling Perch deletes it, so save anything you need first.
 - A saved clip ends early if the phone was turned or the picture settings changed partway through.
 
+## Focus
+
+Press the focus button on the picture, then tap what should be sharp, or use the slider from far to near. The focus is held there, also after a restart, until you choose **Automatic**. Phones with a fixed lens do not show the button.
+
 ## Voltage
 
 - **Battery voltage** is measured at the battery, usually 3.5 to 4.5 V.
@@ -27,16 +31,34 @@ After the phone restarts, open Perch and turn the camera on again. Android does 
 
 ## Watching away from home
 
-1. Install Tailscale from the Play Store on the camera phone and sign in. Do the same, with the same account, on each device you watch from.
-2. On the camera phone, open Perch and turn on **Watch away from home**. Open the address it shows, starting with 100, and use the same PIN.
-3. In Android's VPN settings on the camera phone, turn on **Always-on VPN** for Tailscale. Leave **Block connections without VPN** off, or home Wi-Fi viewing stops.
-4. In Tailscale's admin page, choose **Disable key expiry** for the camera phone, or it signs out after about 180 days.
+The camera phone keeps a connection open to a small relay that you run for free on Cloudflare. You then open a normal web address from anywhere.
 
-Video uses roughly 1 GB an hour at standard quality. **Data saver**, shown only at the away address, sends still pictures, about one a second, instead. Android runs one VPN at a time, so another VPN app on the phone will disconnect Tailscale.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mumsdrippy/perch/tree/main/relay)
+
+1. Press the button above, sign in to Cloudflare (a free account is enough), connect GitHub and choose **Deploy**.
+2. Copy the address it gives you. It ends in `.workers.dev`.
+3. On the camera phone, open Perch, scroll to **Watch away from home**, type the address and tap **Connect**. Do this soon after deploying: the first phone to connect owns the relay.
+4. Perch shows a code and a password. Use them on the devices you watch from. The PIN only works at home.
+
+If you reinstall Perch or change phones, change `PAIRING` in the relay's `wrangler.jsonc` to another value and let it deploy again. Then connect the new phone.
+
+Video passes through your relay on Cloudflare's servers. It is encrypted on the way there and on the way to you, but not hidden from Cloudflare itself. It uses roughly 1 GB an hour at standard quality. **Data saver** sends still pictures, about one a second, instead.
+
+Tailscale also works, under **Use Tailscale instead**: install it on both devices with the same account and open the `100.` address Perch shows.
+
+## Area watch
+
+Turn on **Area watch**, draw a box where people come in, and Perch notes each visit with a photo and the time. A diamond on the time strip marks khaki clothing and a dot marks anyone else.
+
+- People are found on the phone itself. Pictures are not sent anywhere to be analysed.
+- Khaki is judged by the colour of the shirt. It cannot tell who someone is, and orange evening light can make white or grey look khaki. Always check the photo.
+- People need to be about 60 pixels tall in a 1080p picture. Point the camera so the area is large in the picture.
+- Alerts to closed browsers need the away-from-home address: open it, then press **Get alerts on this device**. On an iPhone, add the page to the Home Screen first and open it from there.
+- Film your own entrance and as little of the street and neighbours as you can, and tell the people who live there.
 
 ## Privacy
 
-Only devices on the same network can connect, or your own Tailscale devices if you turn that on, and they need the PIN. Five wrong PINs lock a device out for a while. Nothing leaves your network unless you turn on watching away from home, which Tailscale encrypts. At home the connection is ordinary HTTP, so use it only on a Wi-Fi network you trust. There is no sound recording.
+Devices on the same network need the PIN. From outside, the relay needs a separate 12-character password, and Tailscale only lets your own devices in. Five wrong PINs lock a device out for a while. Nothing leaves your network unless you turn on watching away from home or alerts. Alerts carry only the time and the camera's name, encrypted for your device. At home the connection is ordinary HTTP, so use it only on a Wi-Fi network you trust. There is no sound recording.
 
 ## Building
 
@@ -46,3 +68,5 @@ Only devices on the same network can connect, or your own Tailscale devices if y
 `app/src/main/java/app/perch/core` holds the recorder, storage and web server, with no Android code in it. `test/run-sim.sh` runs it on a computer with a pretend camera; it expects a sample video at `/tmp/scene.mp4` and `/tmp/scene.h264`.
 
 The typeface is Atkinson Hyperlegible Next, SIL Open Font License 1.1.
+
+People are found with FastestDet by xuehao.ma, BSD 3-Clause (PERSON-MODEL-LICENSE.txt), converted by `tools/convert_model.py`.

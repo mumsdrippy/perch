@@ -40,9 +40,10 @@ function toast(text) {
 
 // ---- Talking to the camera --------------------------------------------------------------------------------------
 class SignedOut extends Error {}
+let relayed = false;                        // this page came through the relay, so it asks for the password
 async function get(path) {
   const r = await fetch(path, { credentials: 'same-origin' });
-  if (r.status === 401) throw new SignedOut();
+  if (r.status === 401) { relayed = !!(await r.json().catch(() => ({}))).relay; throw new SignedOut(); }
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
@@ -386,9 +387,11 @@ function draw() {
   $('ruler').setAttribute('aria-valuetext', live ? 'Live' : dayName(t) + ' ' + hms(t));
   tape(t);
   if (player.started) fit();
+  if (focusing && !live) openFocus(false);
+  if (marking) { if (!live) mark(false); else drawBox(); }
 
   if (ui.asleep) cover('Preview is off to save battery. The camera is still working.', 'Show preview', wake);
-  else if (lostSince && Date.now() - lostSince > 2500) cover('Lost the camera. Check that its phone is on and on this Wi-Fi. Reconnecting…');
+  else if (lostSince && Date.now() - lostSince > 2500) cover(awayFromHome ? 'Lost the camera. Check your internet, and that its phone is on and online. Reconnecting…' : 'Lost the camera. Check that its phone is on and on this Wi-Fi. Reconnecting…');
   else if (live && state.problem) cover(state.problem);
   else if (live && state.status === 'idle' && !player.started) cover('Waiting for the camera to start…');
   else cover('');
@@ -407,7 +410,7 @@ function tape(center) {
   const target = ZOOMS[zoom][0];
   if (Math.abs(shownSpan - target) > target * .004) { shownSpan += (target - shownSpan) * .28; requestAnimationFrame(draw); } else shownSpan = target;
   const px = w / shownSpan / 1000, x = t => w / 2 + (t - center) * px, tNow = now();
-  const key = [Math.round(center * px * dpr * 2), w, dpr, shownSpan, spans.length, Math.round(tNow * px)].join();
+  const key = [Math.round(center * px * dpr * 2), w, dpr, shownSpan, spans.length, Math.round(tNow * px), people.length].join();
   if (key === lastTape) return;
   lastTape = key;
   if (ruler.width !== Math.round(w * dpr)) { ruler.width = Math.round(w * dpr); ruler.height = Math.round(h * dpr); }
@@ -437,6 +440,15 @@ function tape(center) {
       pen.fillText(label, p, 20);
     }
   }
+  for (const e of people) {                                          // who came by: a diamond for khaki, a dot for others
+    const p = x(e[1]);
+    if (p < -8 || p > w + 8) continue;
+    pen.fillStyle = e[2] ? '#f0b02e' : '#e8f1ed';
+    pen.beginPath();
+    if (e[2]) { pen.moveTo(p, 71); pen.lineTo(p + 6.5, 77.5); pen.lineTo(p, 84); pen.lineTo(p - 6.5, 77.5); } else pen.arc(p, 77.5, 3, 0, 7);
+    pen.fill();
+  }
+
   const c = Math.round(w / 2);
   pen.fillStyle = '#f0b02e';
   pen.fillRect(c - 1.5, 24, 3, 54);
@@ -524,7 +536,7 @@ document.addEventListener('keydown', e => {
 
 // ---- Data saver -------------------------------------------------------------------------------------------------
 // Offered only away from home, where data is slow or costs money: still pictures instead of video.
-const awayFromHome = /^100\./.test(location.hostname) || /[?&]away/.test(location.search);
+const awayFromHome = location.protocol === 'https:' || /^100\./.test(location.hostname) || /[?&]away/.test(location.search);
 let saver = false, hinted = 0;
 try { saver = awayFromHome && localStorage.getItem('saver') === '1'; } catch (e) { }
 function setSaver(on) {
@@ -562,6 +574,266 @@ $('full').onclick = () => {
   else v.classList.toggle('fill');                                  // iPhone only offers full screen without our turning
 };
 $('torch').onclick = () => act(async () => { apply((await post('/api/torch', { on: state.torch ? 0 : 1 })).body); });
+
+// ---- The watched area -------------------------------------------------------------------------------------------
+let marking = null;                         // the box being drawn: [left, top, width, height] as filmed
+/** Fractions of the picture as filmed, to a box in the view as shown. */
+function shown(z) {
+  const v = $('view'), turn = player.turn(), side = turn % 180 !== 0;
+  const w = side ? video.videoHeight : video.videoWidth, h = side ? video.videoWidth : video.videoHeight;
+  const k = Math.min(v.clientWidth / w, v.clientHeight / h), x0 = (v.clientWidth - w * k) / 2, y0 = (v.clientHeight - h * k) / 2;
+  const b = turn === 90 ? [1 - z[1] - z[3], z[0], z[3], z[2]] : turn === 180 ? [1 - z[0] - z[2], 1 - z[1] - z[3], z[2], z[3]]
+    : turn === 270 ? [z[1], 1 - z[0] - z[2], z[3], z[2]] : z;
+  return [x0 + b[0] * w * k, y0 + b[1] * h * k, b[2] * w * k, b[3] * h * k];
+}
+function drawBox() {
+  $('box').hidden = !marking;
+  if (!marking || !video.videoWidth) return;
+  const b = shown(marking), s = $('box').style;
+  s.left = b[0] + 'px'; s.top = b[1] + 'px'; s.width = b[2] + 'px'; s.height = b[3] + 'px';
+  $('area-save').disabled = marking[2] < .03 || marking[3] < .03;
+}
+function mark(on) {
+  if (on) {
+    openFocus(false);
+    if (!ui.live) goLive();
+    $('deck').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+  marking = on ? state.watch.zone.slice() : null;
+  $('area').hidden = !on;
+  $('view').classList.toggle('marking', on);
+  shape = '';
+  drawBox();
+}
+$('area-btn').onclick = () => mark(true);
+$('area-cancel').onclick = () => mark(false);
+$('area-all').onclick = () => { marking = [0, 0, 1, 1]; drawBox(); };
+$('area-save').onclick = () => {
+  const z = marking.map(v => Math.max(0, Math.min(1, v)));
+  z[2] = Math.min(z[2], 1 - z[0]);
+  z[3] = Math.min(z[3], 1 - z[1]);
+  const cut = v => (Math.floor(v * 10000) / 10000).toFixed(4);
+  act(async () => { apply((await post('/api/settings', { zone: z.map(cut).join() })).body); mark(false); toast('Area saved'); });
+};
+let corner = null;
+const clampFilmed = e => {                  // the nearest point that is on the picture
+  const r = $('view').getBoundingClientRect(), b = shown([0, 0, 1, 1]);
+  return filmed(Math.max(b[0] + .01, Math.min(b[0] + b[2] - .01, e.clientX - r.left)), Math.max(b[1] + .01, Math.min(b[1] + b[3] - .01, e.clientY - r.top)));
+};
+$('view').addEventListener('pointerdown', e => {
+  if (!marking || e.target.closest('#cover')) return;
+  $('view').setPointerCapture(e.pointerId);
+  corner = clampFilmed(e);
+});
+$('view').addEventListener('pointermove', e => {
+  if (!marking || !corner) return;
+  const p = clampFilmed(e);
+  if (!p) return;
+  marking = [Math.min(p[0], corner[0]), Math.min(p[1], corner[1]), Math.abs(p[0] - corner[0]), Math.abs(p[1] - corner[1])];
+  drawBox();
+});
+$('view').addEventListener('pointerup', () => { corner = null; });
+$('view').addEventListener('pointercancel', () => { corner = null; });
+
+// ---- People seen, and alerts ------------------------------------------------------------------------------------
+let people = [], peopleMost = 5, lastAlert = null, sound = null, pushOn = false;
+const photoOf = e => '/api/event.jpg?t=' + e[0] + '&v=' + e[4];
+const kind = e => e[2] ? 'Khaki clothing' : 'Person';
+const watchFrom = t => { ui.paused = false; ui.rate = 1; seek(t - 4000); $('deck').scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+
+function drawWatch() {
+  const w = state.watch;
+  $('watch-on').checked = w.on;
+  $('watch-set').hidden = !w.on;
+  $('watch-text').textContent = w.problem ? w.problem : w.on ? 'Notes people who come into the area, and whether their shirt looks khaki. It judges by colour, so check the photo.'
+    : 'Notes when someone comes into an area you choose, and whether their clothes look khaki.';
+  $('watch-text').classList.toggle('bad', !!w.problem);
+  if (document.activeElement !== $('watch-alert')) $('watch-alert').value = w.alert;
+  const can = !state.local && 'serviceWorker' in navigator && 'PushManager' in window && window.isSecureContext;
+  $('push-btn').hidden = !can || (window.Notification && Notification.permission === 'denied');
+  $('push-btn').textContent = pushOn ? 'Turn off alerts here' : 'Get alerts on this device';
+  $('push-btn').classList.toggle('on', pushOn);
+  $('push-text').textContent = state.local ? 'Set up alerts on the devices you watch from.'
+    : can ? Notification.permission === 'denied' ? 'Notifications are blocked for this page. Allow them in the browser, then reload.'
+      : pushOn ? 'This device gets alerts, also when Perch is closed.' : 'Alerts can reach this device even when Perch is closed.'
+    : relayed || location.protocol === 'https:' ? 'To get alerts on an iPhone, add this page to the Home Screen and open it from there.'
+    : 'This page beeps while it is open. For alerts when it is closed, open Perch at its away-from-home address and turn them on there.';
+  checkAlert(w.last);
+}
+function drawPeople() {
+  const ul = $('people');
+  ul.textContent = '';
+  for (const e of people.slice(0, peopleMost)) {
+    const li = document.createElement('li'), b = document.createElement('button'), i = document.createElement('img'), s = document.createElement('span'), t = document.createElement('b'), k = document.createElement('span');
+    li.className = e[2] ? 'khaki' : '';
+    i.src = photoOf(e);
+    i.alt = '';
+    i.loading = 'lazy';
+    t.textContent = (dayStart(e[1]) === dayStart(now()) ? '' : dayName(e[1]) + ', ') + hms(e[1]);
+    k.textContent = kind(e);
+    s.append(t, k);
+    b.append(i, s);
+    b.onclick = () => watchFrom(e[1]);
+    li.append(b);
+    ul.append(li);
+  }
+  if (!people.length && state.watch.on) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = 'Nobody seen yet.';
+    ul.append(li);
+  }
+  $('people-more').hidden = people.length <= peopleMost;
+}
+$('people-more').onclick = () => { peopleMost += 20; drawPeople(); };
+let peopleKey = '';
+async function loadPeople() {
+  people = (await get('/api/events?from=' + addDays(dayStart(now()), -14))).events.reverse();
+  const key = JSON.stringify(people.slice(0, 60)) + state.watch.on + dayStart(now());
+  if (key !== peopleKey) { peopleKey = key; drawPeople(); lastTape = ''; }
+}
+$('watch-on').onchange = () => {
+  const on = $('watch-on').checked;
+  act(async () => {
+    apply((await post('/api/settings', { watch: on ? 1 : 0 })).body);
+    if (on && state.watch.zone[2] > .99 && state.watch.zone[3] > .99) mark(true);
+    await loadPeople();
+  });
+};
+$('watch-alert').onchange = () => act(async () => { apply((await post('/api/settings', { alert: $('watch-alert').value })).body); });
+
+function checkAlert(e) {
+  const id = e ? e[0] : 0;
+  if (lastAlert === null) { lastAlert = id; return; }            // what happened before this page opened is in the list
+  if (id <= lastAlert) return;
+  lastAlert = id;
+  act(loadPeople);
+  if (state.local || now() - e[1] > 600000) return;
+  $('alarm-img').src = photoOf(e);
+  $('alarm-text').textContent = (e[2] ? 'Khaki clothing at ' : 'Someone at ') + hms(e[1]);
+  $('alarm').hidden = false;
+  $('alarm-go').onclick = () => { $('alarm').hidden = true; watchFrom(e[1]); };
+  beep();
+}
+$('alarm-x').onclick = () => { $('alarm').hidden = true; };
+document.addEventListener('pointerdown', () => {                 // browsers allow sound only after a tap
+  const A = window.AudioContext || window.webkitAudioContext;
+  if (!sound && A) sound = new A();
+  if (sound && sound.state === 'suspended') sound.resume();
+});
+function beep() {
+  if (!sound) return;
+  [0, .22, .44].forEach((at, i) => {
+    const o = sound.createOscillator(), g = sound.createGain(), t = sound.currentTime + at;
+    o.frequency.value = i === 2 ? 1175 : 880;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(.35, t + .02);
+    g.gain.exponentialRampToValueAtTime(.001, t + .2);
+    o.connect(g).connect(sound.destination);
+    o.start(t);
+    o.stop(t + .22);
+  });
+}
+
+const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const letters = b => btoa(String.fromCharCode.apply(null, new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function pushState() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  const reg = await navigator.serviceWorker.register('/sw.js'), s = await reg.pushManager.getSubscription();
+  pushOn = !!s && letters(s.options.applicationServerKey) === state.watch.pushKey;
+  drawWatch();
+}
+$('push-btn').onclick = async () => {
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let s = await reg.pushManager.getSubscription();
+    if (pushOn) {
+      await post('/api/push-off', { endpoint: s.endpoint });
+      await s.unsubscribe();
+      pushOn = false;
+    } else {
+      if (await Notification.requestPermission() !== 'granted') { drawWatch(); return; }
+      if (s) await s.unsubscribe();                                // made for another camera
+      s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(state.watch.pushKey) });
+      const r = await post('/api/push', { endpoint: s.endpoint, p256dh: letters(s.getKey('p256dh')), auth: letters(s.getKey('auth')) });
+      if (!r.ok) { await s.unsubscribe(); throw new Error(); }
+      pushOn = true;
+      toast('A test alert is on its way');
+    }
+  } catch (e) {
+    if (e instanceof SignedOut) return signedOut();
+    toast('This browser could not turn alerts on.');
+  }
+  drawWatch();
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (state && e.data && e.data.at) watchFrom(e.data.at); });
+
+// ---- Focus ------------------------------------------------------------------------------------------------------
+let focusing = false, spotRun = 0, sliding = 0, slideTimer = 0;
+function drawFocus() {
+  const f = state.focus, live = ui.live && ui.drag === null;
+  $('focus-btn').hidden = !f.tap && !f.slide;
+  $('focus-btn').setAttribute('aria-pressed', !f.auto);
+  if (focusing && !live) openFocus(false);
+  if (!focusing) return;
+  $('focus-auto').setAttribute('aria-pressed', f.auto);
+  $('focus-slide').style.visibility = f.slide ? '' : 'hidden';
+  if (Date.now() - sliding > 2500) $('focus-at').value = Math.round(f.at * 1000);
+  $('focus-text').textContent = f.result === 'searching' ? 'Focusing…'
+    : f.result === 'sharp' ? 'Focused there and held.'
+    : f.result === 'missed' ? 'Could not focus there. Pick an edge or something with more detail.'
+    : !f.auto ? 'Held at this distance.'
+    : f.tap ? 'Focusing by itself. ' + (window.matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click') + ' what should be sharp.' : 'Focusing by itself.';
+  $('ring').className = f.result;
+  if (f.result !== 'searching' && f.result !== 'sharp' && f.result !== 'missed') $('ring').hidden = true;
+}
+function openFocus(on) {
+  focusing = on;
+  if (on && !ui.live) goLive();
+  $('focus').hidden = !on;
+  $('ring').hidden = true;
+  $('view').classList.toggle('focusing', on);
+  shape = '';
+  if (on) drawFocus();
+}
+$('focus-btn').onclick = () => openFocus(true);
+$('focus-done').onclick = () => openFocus(false);
+$('focus-auto').onclick = () => { spotRun++; act(async () => { sliding = 0; apply((await post('/api/focus', { auto: 1 })).body); }); };
+$('focus-at').oninput = () => {
+  sliding = Date.now();
+  spotRun++;
+  if (slideTimer) return;
+  slideTimer = setTimeout(() => {                                    // the latest position, at most 6 times a second
+    slideTimer = 0;
+    act(async () => { apply((await post('/api/focus', { at: $('focus-at').value / 1000 })).body); });
+  }, 160);
+};
+/** Where a point in the view falls in the picture as filmed, before the page turned it, or null beside the picture. */
+function filmed(px, py) {
+  const v = $('view'), turn = player.turn(), side = turn % 180 !== 0;
+  const w = side ? video.videoHeight : video.videoWidth, h = side ? video.videoWidth : video.videoHeight;
+  const k = Math.min(v.clientWidth / w, v.clientHeight / h);
+  const u = (px - (v.clientWidth - w * k) / 2) / (w * k), t = (py - (v.clientHeight - h * k) / 2) / (h * k);
+  if (!(u >= 0 && u <= 1 && t >= 0 && t <= 1)) return null;
+  return turn === 90 ? [t, 1 - u] : turn === 180 ? [1 - u, 1 - t] : turn === 270 ? [1 - t, u] : [u, t];
+}
+$('view').addEventListener('click', e => {
+  if (!focusing || !state.focus.tap || e.target.closest('#cover')) return;
+  const r = $('view').getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, at = filmed(px, py), run = ++spotRun;
+  if (!at) return;
+  $('ring').style.left = px + 'px';
+  $('ring').style.top = py + 'px';
+  $('ring').className = 'searching';
+  $('ring').hidden = false;
+  act(async () => {
+    sliding = 0;
+    apply((await post('/api/focus', { x: at[0].toFixed(4), y: at[1].toFixed(4) })).body);
+    for (let i = 0; i < 20 && run === spotRun && state.focus.result === 'searching'; i++) {
+      await new Promise(f => setTimeout(f, 300));
+      apply(await get('/api/state'));
+    }
+  });
+});
 
 async function act(f) {
   try { await f(); } catch (e) {
@@ -604,23 +876,29 @@ function apply(s) {
   const limit = s.settings.limit * 1048576;
   $('meter').firstElementChild.style.width = Math.min(100, s.used / limit * 100) + '%';
   $('storage').textContent = size(s.used) + ' of ' + size(limit) + ' used. '
-    + (s.oldest ? 'Goes back to ' + dayName(s.oldest).replace(/^T|^Y/, c => c.toLowerCase()) + ' at ' + hm(s.oldest) + '. ' : '')
+    + (s.oldest ? 'Goes back to ' + dayName(s.oldest).replace(/^(Today|Yesterday)$/, d => d.toLowerCase()) + ' at ' + hm(s.oldest) + '. ' : '')
     + 'When this is full, new footage replaces the oldest.';
   $('torch').hidden = !s.hasTorch;
   $('torch').setAttribute('aria-pressed', s.torch);
   $('connect').hidden = !s.local;
+  drawFocus();
+  drawWatch();
   draw();
 }
 
 let polls = 0;
 async function poll() {
-  if (ui.hidden) return;
+  if (ui.hidden) {                                                   // keep listening for alerts in a background tab
+    if (!state.local) try { const s = await get('/api/state'); if (state) { state = s; checkAlert(s.watch.last); } } catch (e) { }
+    return;
+  }
   try {
     const s = await get('/api/state');
     if (polls % 3 === 0) spans = (await get('/api/timeline')).spans;
     if (spans.length && s.newest - spans[spans.length - 1][1] < 20000 && s.newest > spans[spans.length - 1][1]) spans[spans.length - 1][1] = s.newest;
     apply(s);
-    if (polls % 10 === 0) { loadDay(); if (s.local) connect(); }
+    if (polls % 10 === 0) { loadDay(); loadPeople(); }
+    if (s.local && polls % 3 === 0) connect();
     polls++;
     if (player && player.started) found();
   } catch (e) {
@@ -764,16 +1042,32 @@ $('settings').addEventListener('close', () => {
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close('cancel'); }));
 
 // ---- On the camera phone ----------------------------------------------------------------------------------------
+function squares(rows) {
+  const n = rows.length;
+  let p = '';
+  rows.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') p += 'M' + x + ' ' + y + 'h1v1h-1z'; });
+  return n ? '<svg viewBox="0 0 ' + n + ' ' + n + '" shape-rendering="crispEdges"><path d="' + p + '"/></svg>' : '';
+}
 async function connect() {
   const c = await get('/api/connect');
   $('connect-on').hidden = !c.address;
   $('connect-off').hidden = !!c.address;
   $('address').textContent = c.address.replace('http://', '');
+  const paired = !!c.relay;
+  $('relay-on').hidden = !paired || c.relayStatus !== 'connected';
+  $('relay-address').textContent = c.relay.replace('https://', '');
+  $('relay-password').textContent = c.password;
+  $('relay-qr').innerHTML = squares(c.relayQr);
+  $('relay-form').hidden = paired;
+  $('relay-off').hidden = !paired;
+  $('relay-text').textContent = !paired ? 'Set up the free relay from the Perch README on GitHub, then type its address here.' : {
+    connected: '', connecting: 'Connecting to ' + c.relay.replace('https://', '') + '…', off: 'Connecting…',
+    offline: 'Cannot reach ' + c.relay.replace('https://', '') + ' right now. Check the address and that this phone has internet. Trying again.',
+    missing: 'There is no Perch relay at ' + c.relay.replace('https://', '') + '. Check the address.',
+    taken: 'That relay belongs to another phone, or to Perch before it was reinstalled. Change PAIRING in its settings to use it here.'
+  }[c.relayStatus];
   $('show-pin').textContent = c.pin.slice(0, 3) + ' ' + c.pin.slice(3);
-  const n = c.qr.length;
-  let p = '';
-  c.qr.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') p += 'M' + x + ' ' + y + 'h1v1h-1z'; });
-  $('qr').innerHTML = n ? '<svg viewBox="0 0 ' + n + ' ' + n + '" shape-rendering="crispEdges"><path d="' + p + '"/></svg>' : '';
+  $('qr').innerHTML = squares(c.qr);
   $('away-text').textContent = !c.away ? 'Off. This lets your own devices connect from anywhere, using the Tailscale app on this phone and on theirs.'
     : c.awayAddress ? 'On. With Tailscale running on the other device, open this address and use the same PIN:'
     : 'On, but Tailscale is not connected on this phone. Open the Tailscale app and connect. The address will then appear here.';
@@ -784,6 +1078,17 @@ async function connect() {
   $('exempt').hidden = !host || host.runsInBackground();
   $('dark').hidden = !host;
 }
+$('relay-form').onsubmit = e => {
+  e.preventDefault();
+  act(async () => {
+    const r = await post('/api/relay', { url: $('relay-url').value });
+    if (!r.ok) return toast('That is not an address. It looks like perch-relay.name.workers.dev');
+    await connect();
+    for (let i = 0; i < 12 && !$('relay-off').hidden && $('relay-on').hidden; i++) { await new Promise(f => setTimeout(f, 700)); await connect(); }
+  });
+};
+$('relay-off').onclick = () => { if (confirm('Disconnect the relay? You can then only watch on your Wi-Fi.')) act(async () => { await post('/api/relay', { url: '' }); await connect(); }); };
+$('new-password').onclick = () => { if (confirm('Change the password? Devices signed in from outside will need the new one.')) act(async () => { await post('/api/password'); await connect(); }); };
 $('new-pin').onclick = () => {
   if (confirm('Change the PIN? Every device that is signed in will need the new one.')) act(async () => { await post('/api/pin'); await connect(); });
 };
@@ -835,6 +1140,17 @@ function signedOut() {
   state = null;
   $('app').hidden = true;
   $('login').hidden = false;
+  $('login-title').textContent = relayed ? 'Enter the password' : "Enter the camera's PIN";
+  $('login-text').textContent = relayed ? "It is on the camera phone's screen in the Perch app, under Watch away from home. It is not the PIN."
+    : "The 6 digits are on the camera phone's screen, in the Perch app.";
+  const p = $('pin');
+  p.classList.toggle('long', relayed);
+  p.type = relayed ? 'password' : 'text';
+  p.inputMode = relayed ? 'text' : 'numeric';
+  p.maxLength = relayed ? 40 : 6;
+  p.autocomplete = relayed ? 'current-password' : 'off';
+  p.setAttribute('aria-label', relayed ? 'Password' : 'PIN');
+  $('login-go').hidden = !relayed;
   $('pin').value = '';
   $('pin').focus();
 }
@@ -844,14 +1160,14 @@ async function tryPin(pin) {
     const r = await post('/api/login', { pin });
     if (r.ok) return start();
     signedOut();
-    $('login-msg').textContent = r.status === 429 ? 'Too many wrong PINs. Try again in ' + duration(r.body.wait) + '.'
-      : 'That PIN is not right. ' + (r.body.left ? r.body.left + (r.body.left === 1 ? ' try' : ' tries') + ' left.' : 'Wait 30 seconds before trying again.');
+    $('login-msg').textContent = r.status === 429 ? 'Too many wrong tries. Try again in ' + duration(r.body.wait) + '.'
+      : 'That ' + (relayed ? 'password' : 'PIN') + ' is not right. ' + (r.body.left ? r.body.left + (r.body.left === 1 ? ' try' : ' tries') + ' left.' : 'Wait 30 seconds before trying again.');
   } catch (e) {
-    $('login-msg').textContent = 'The camera did not answer. Check that this device is on the same Wi-Fi.';
+    $('login-msg').textContent = relayed ? 'The camera did not answer. Check the internet connection.' : 'The camera did not answer. Check that this device is on the same Wi-Fi.';
   }
 }
-$('login').onsubmit = e => { e.preventDefault(); tryPin($('pin').value.replace(/\D/g, '')); };
-$('pin').oninput = () => { const v = $('pin').value.replace(/\D/g, ''); if (v !== $('pin').value) $('pin').value = v; if (v.length === 6) tryPin(v); };
+$('login').onsubmit = e => { e.preventDefault(); tryPin(relayed ? $('pin').value : $('pin').value.replace(/\D/g, '')); };
+$('pin').oninput = () => { if (relayed) return; const v = $('pin').value.replace(/\D/g, ''); if (v !== $('pin').value) $('pin').value = v; if (v.length === 6) tryPin(v); };
 
 let running = false;
 async function start() {
@@ -872,12 +1188,14 @@ async function start() {
   state = s;
   apply(s);
   setZoom(zoom);
-  goLive();
+  const at = +new URLSearchParams(location.search).get('at');
+  if (at) { history.replaceState(null, '', location.pathname); seek(at - 4000); } else goLive();
   stayAwake();
   poll();
+  pushState().catch(() => { });
   if (running) return;
   running = true;
-  setInterval(() => { if (state) poll(); }, 3000);
+  setInterval(() => { if (state) poll(); }, location.protocol === 'https:' ? 5000 : 3000);
   setInterval(() => { if (state && !ui.hidden) { draw(); } }, 100);
   setInterval(() => { if (state && !ui.hidden) markClip(); }, 1000);
   window.addEventListener('resize', draw);
@@ -889,5 +1207,6 @@ async function start() {
   if (h) history.replaceState(null, '', location.pathname + location.search);       // keep the PIN out of the address bar
   if (/^local=/.test(h)) { try { await post('/api/login', { key: h.slice(6) }); } catch (e) { } start(); }
   else if (/^\d{6}$/.test(h)) tryPin(h);
+  else if (/^[a-z0-9]{4}(-[a-z0-9]{4}){2}$/.test(h)) { relayed = true; tryPin(h); }
   else start();
 })();

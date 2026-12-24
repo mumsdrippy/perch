@@ -1,0 +1,14 @@
+{
+  "name": "perch-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "vars": {
+    // The first phone to connect owns this relay. To pair a different phone, or after reinstalling Perch, change this.
+    "PAIRING": "1",
+    // Where the relay runs. apac is Asia. Others: weur, eeur, enam, wnam, me, oc, sam, afr.
+    "REGION": "apac"
+  },
+  "durable_objects": { "bindings": [{ "name": "CAMERA", "class_name": "Camera" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Camera"] }]
+}

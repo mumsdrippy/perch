@@ -20,9 +20,14 @@ import android.os.PowerManager;
 import android.util.Log;
 import app.perch.core.ClipStore;
 import app.perch.core.Device;
+import app.perch.core.Events;
+import app.perch.core.PersonNet;
+import app.perch.core.Push;
 import app.perch.core.Recorder;
+import app.perch.core.Relay;
 import app.perch.core.Server;
 import app.perch.core.Settings;
+import app.perch.core.Watch;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,6 +47,7 @@ public final class CameraService extends Service implements Device {
     private Recorder recorder;
     private CameraEngine engine;
     private Server server;
+    private Relay relay;
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
     private NsdManager nsd;
@@ -68,10 +74,18 @@ public final class CameraService extends Service implements Device {
         if (server != null) return START_STICKY;
         try {
             File dir = getExternalFilesDir(null);
-            ClipStore store = new ClipStore(new File(dir != null ? dir : getFilesDir(), "footage"));
+            if (dir == null) dir = getFilesDir();
+            ClipStore store = new ClipStore(new File(dir, "footage"));
+            final Events events = new Events(new File(dir, "people"), settings);
             recorder = new Recorder(store, settings);
-            engine = new CameraEngine(this, recorder, settings);
-            server = new Server(store, recorder, settings, this, 8080);
+            engine = new CameraEngine(this, recorder, settings, new CameraEngine.WatchMaker() {
+                @Override public Watch make() throws IOException {
+                    return new Watch(new PersonNet(getAssets().open("person.bin")), settings, events, CameraService.this);
+                }
+            });
+            server = new Server(store, recorder, settings, events, new Push(new File(getFilesDir(), "push"), settings), this, 8080);
+            relay = new Relay(settings, server);
+            server.use(relay);
         } catch (IOException e) {
             Log.e("Perch", "cannot start the server", e);
             stopSelf();
@@ -92,6 +106,7 @@ public final class CameraService extends Service implements Device {
     @Override public void onDestroy() {
         running = null;
         withdraw();
+        if (relay != null) relay.close();
         if (server != null) server.close();
         if (engine != null) engine.stop();
         if (wake != null && wake.isHeld()) wake.release();
@@ -161,6 +176,11 @@ public final class CameraService extends Service implements Device {
     @Override public boolean torch() { return engine != null && engine.torch(); }
     @Override public void setTorch(boolean on) { engine.setTorch(on); }
 
+    @Override public Focus focus() { return engine == null ? new Focus() : engine.focus(); }
+    @Override public void focusAuto() { engine.focusAuto(); }
+    @Override public void focusAt(float position) { engine.focusAt(position); }
+    @Override public void focusOn(float x, float y) { engine.focusOn(x, y); }
+
     private Boolean front;
     @Override public boolean hasFrontCamera() {
         if (front == null && engine != null) front = engine.hasFront();
@@ -197,6 +217,16 @@ public final class CameraService extends Service implements Device {
             }
         } catch (Exception ignored) { }
         return found;
+    }
+
+    @Override public String watchProblem() { return engine == null ? "" : engine.watchProblem(); }
+
+    @Override public byte[] jpeg(int[] pixels, int width, int height) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(pixels, width, height, android.graphics.Bitmap.Config.ARGB_8888);
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        boolean ok = b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 84, o);
+        b.recycle();
+        return ok ? o.toByteArray() : null;
     }
 
     @Override public String awayAddress() {

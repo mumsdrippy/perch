@@ -197,17 +197,21 @@ public final class CoreTest {
 
         // Server
         final Settings fs = s;
+        final StringBuilder focus = new StringBuilder();
         Device dev = (Device) java.lang.reflect.Proxy.newProxyInstance(CoreTest.class.getClassLoader(), new Class<?>[] {Device.class},
                 new java.lang.reflect.InvocationHandler() {
                     public Object invoke(Object p, java.lang.reflect.Method m, Object[] v) throws Throwable {
                         if (m.getName().equals("battery")) return new Device.Battery();
+                        if (m.getName().equals("focus")) return new Device.Focus();
+                        if (m.getName().startsWith("focus")) { focus.append(m.getName()).append(v == null ? "" : Arrays.toString(v)).append(' '); return null; }
                         if (m.getReturnType() == String.class) return "";
                         if (m.getReturnType() == boolean.class) return false;
                         if (m.getName().equals("asset")) throw new FileNotFoundException();
                         return null;
                     }
                 });
-        Server sv = new Server(st, r, s, dev, 18080);
+        final Events evs = new Events(new File(d, "people"), s);
+        Server sv = new Server(st, r, s, evs, new Push(new File(d, "push"), s), dev, 18080);
         String u = sv.port() + "";
         ok(http("GET", u + "/api/state", null, "").startsWith("HTTP/1.1 401"), "no PIN, no access");
         ok(http("GET", u + "/hls/live.m3u8", null, "").startsWith("HTTP/1.1 401"), "video also needs the PIN");
@@ -219,6 +223,33 @@ public final class CoreTest {
         ok(http("GET", u + "/api/state", ck, "").startsWith("HTTP/1.1 200"), "right PIN signs in");
         ok(http("GET", u + "/api/connect", ck, "").startsWith("HTTP/1.1 404"), "viewers cannot read the PIN");
         ok(http("POST", u + "/api/stop", ck, "").startsWith("HTTP/1.1 404"), "viewers cannot switch the camera off");
+        ok(http("GET", u + "/api/events", null, "").startsWith("HTTP/1.1 401") && http("GET", u + "/api/event.jpg?t=1", null, "").startsWith("HTTP/1.1 401"), "people and photos need the PIN");
+        Events.Event e1 = evs.begin(T);
+        evs.photo(e1, new byte[] {1, 2, 3});
+        evs.settle(e1);
+        ok(!e1.alert && evs.lastAlert() == null, "someone not in khaki raises no alert by default");
+        evs.khaki(e1, T + 2000);
+        evs.settle(e1);
+        ok(e1.alert && http("GET", u + "/api/events", ck, "").contains("[[" + T + "," + (T + 2000) + ",1,1,1]]"), "khaki raises an alert with its own time");
+        ok(new Events(new File(d, "people"), s).lastAlert().moment() == T + 2000, "people seen are remembered after a restart");
+        ok(http("POST", u + "/api/relay", ck, "url=perch.example.com").startsWith("HTTP/1.1 404") && s.relayUrl().isEmpty(), "viewers cannot point the camera at a relay");
+        ok(!s.setRelay("http://x.workers.dev") && !s.setRelay("nonsense") && !s.setRelay("https://a.dev/../x y") && s.setRelay(" Perch-Relay.Me.workers.dev/ ") && s.relayUrl().equals("https://perch-relay.me.workers.dev"), "relay address is checked and tidied");
+        s.setRelay("");
+        ok(!Push.known("https://fcm.googleapis.com.evil.com/x") && !Push.known("http://fcm.googleapis.com/x") && !Push.known("https://192.168.1.1/x") && Push.known("https://fcm.googleapis.com/fcm/send/abc"), "alerts only go to browser makers' services");
+        Map<String, String> zm = new HashMap<String, String>();
+        zm.put("zone", "0.5,0.5,0.6,0.2");
+        s.update(zm);
+        ok(s.zone()[2] == 1, "an area outside the picture is refused");
+        ok(http("POST", u + "/api/focus", null, "at=0.5").startsWith("HTTP/1.1 401") && focus.length() == 0, "focus needs the PIN");
+        http("POST", u + "/api/focus", ck, "x=0.25&y=0.75");
+        http("POST", u + "/api/focus", ck, "at=0.5");
+        http("POST", u + "/api/focus", ck, "at=7");
+        http("POST", u + "/api/focus", ck, "at=NaN");
+        ok(focus.toString().equals("focusOn[0.25, 0.75] focusAt[0.5] focusAuto focusAuto "), "focus requests arrive, nonsense falls back to automatic");
+        s.setFocus(.4f);
+        ok(new Settings(new File(d, "settings")).focus() == .4f, "chosen focus is remembered after a restart");
+        http("POST", u + "/api/settings", ck, "facing=front");
+        ok(s.focus() == -1, "changing camera returns to automatic focus");
         http("POST", u + "/api/settings", ck, "away=1&name=Hall");
         ok(!s.away() && s.name().equals("Hall"), "viewers cannot turn away on, but can change other settings");
         s.newPin();

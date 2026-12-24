@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 SRC=app/src/main OUT=build JAR=/usr/lib/android-sdk/platforms/android-23/android.jar RES=/usr/share/android-framework-res/framework-res.apk
-VERSION=${VERSION:-1.2} CODE=${CODE:-4}
+VERSION=${VERSION:-1.4} CODE=${CODE:-6}
 rm -rf $OUT; mkdir -p $OUT/gen $OUT/classes
 sed 's/<manifest /<manifest package="app.perch" /' $SRC/AndroidManifest.xml > $OUT/AndroidManifest.xml
 aapt package -f -m -J $OUT/gen -M $OUT/AndroidManifest.xml -S $SRC/res -I $RES

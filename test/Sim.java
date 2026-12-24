@@ -88,15 +88,59 @@ public final class Sim {
             public boolean torch() { return torch[0]; }
             public void setTorch(boolean on) { torch[0] = on; }
             public boolean hasFrontCamera() { return true; }
+            final Focus foc = new Focus();
+            long until;
+            public Focus focus() {
+                foc.tap = foc.slide = true;
+                if (foc.result.equals("searching") && System.currentTimeMillis() > until) {
+                    foc.result = foc.position < .1f ? "missed" : "sharp";
+                    if (foc.position >= .1f) set.setFocus(foc.position);
+                }
+                return foc;
+            }
+            public void focusAuto() { foc.auto = true; foc.result = ""; set.setFocus(-1); System.out.println("focus auto"); }
+            public void focusAt(float p) { foc.auto = false; foc.result = ""; foc.position = p; set.setFocus(p); System.out.println("focus at " + p); }
+            public void focusOn(float x, float y) { foc.auto = false; foc.result = "searching"; foc.position = x; until = System.currentTimeMillis() + 900; System.out.println("focus on " + x + " " + y); }
             public void settingsChanged() { rec.rotation(set.rotate()); }
             public void stop() { System.exit(0); }
             public String address() { return "http://192.168.1.23:8080"; }
             public String awayAddress() { return new File("/tmp/tailscale").exists() ? "http://100.101.102.103:8080" : ""; }
+            public byte[] jpeg(int[] px, int w, int h) {
+                try {
+                    java.awt.image.BufferedImage i = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB);
+                    i.setRGB(0, 0, w, h, px, 0, w);
+                    ByteArrayOutputStream o = new ByteArrayOutputStream();
+                    javax.imageio.ImageIO.write(i, "jpg", o);
+                    return o.toByteArray();
+                } catch (IOException e) { return null; }
+            }
+            public String watchProblem() { return ""; }
             public InputStream asset(String n) throws IOException { return new FileInputStream(new File(web, n)); }
         };
-        Server s = new Server(store, rec, set, d, 8080);
+        final Events events = new Events(new File(dir, "people"), set);
+        Push push = new Push(new File(dir, "push"), set);
+        Server s = new Server(store, rec, set, events, push, d, 8080);
+        if (System.getenv("PIPE") != null) {                  // raw 1920x1080 pictures for the watcher, as they come
+            final Watch watch = new Watch(new PersonNet(new FileInputStream(new File(web, "../person.bin"))), set, events, d);
+            new Thread() {
+                public void run() {
+                    try {
+                        DataInputStream in = new DataInputStream(new FileInputStream(System.getenv("PIPE")));
+                        Watch.Picture p = new Watch.Picture();
+                        p.w = 1920; p.h = 1080; p.y = new byte[1920 * 1080]; p.u = new byte[960 * 540]; p.v = new byte[960 * 540];
+                        while (true) {
+                            in.readFully(p.y); in.readFully(p.u); in.readFully(p.v);
+                            if (set.watch()) watch.look(p, set.rotate(), System.currentTimeMillis());
+                        }
+                    } catch (Exception e) { e.printStackTrace(); }
+                }
+            }.start();
+        }
+        Relay.allowPlain = true;
+        if (System.getenv("RELAY") != null) set.setRelay(System.getenv("RELAY"));
+        s.use(new Relay(set, s));
         PrintWriter w = new PrintWriter(new File(dir, "info"));
-        w.println(s.localUrl() + "\n" + set.pin());
+        w.println(s.localUrl() + "\n" + set.pin() + "\n" + set.password());
         w.close();
         Process p = new ProcessBuilder("sh", "-c", live).redirectError(new File("/tmp/ff.log")).start();
         InputStream in = new BufferedInputStream(p.getInputStream(), 1 << 16);

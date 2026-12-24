@@ -29,6 +29,28 @@ public interface Device {
     void setTorch(boolean on);
     boolean hasFrontCamera();
 
+    final class Focus {
+        /** Can focus on a chosen spot. */
+        public boolean tap;
+        /** Can hold a distance chosen by hand. */
+        public boolean slide;
+        /** True while the camera keeps focusing by itself. */
+        public boolean auto = true;
+        /** Where the lens is now, from 0 (far away) to 1 (as close as it goes). */
+        public float position;
+        /** After choosing a spot: "searching", "sharp" or "missed". Otherwise empty. */
+        public String result = "";
+    }
+
+    Focus focus();
+    void focusAuto();
+
+    /** Holds the lens at a position from 0 (far away) to 1 (as close as it goes). */
+    void focusAt(float position);
+
+    /** Focuses once on a spot and stays there. x and y run from 0 to 1 across the picture as filmed, before turning. */
+    void focusOn(float x, float y);
+
     /** Called after settings change. */
     void settingsChanged();
 
@@ -40,6 +62,12 @@ public interface Device {
 
     /** Address on the owner's Tailscale network, or empty when Tailscale is not connected on this phone. */
     String awayAddress();
+
+    /** Compresses a photo. Each pixel is 0xAARRGGBB. Null if it cannot. */
+    byte[] jpeg(int[] pixels, int width, int height);
+
+    /** Empty when people can be watched for, otherwise a sentence saying why not. */
+    String watchProblem();
 
     InputStream asset(String name) throws IOException;
 }

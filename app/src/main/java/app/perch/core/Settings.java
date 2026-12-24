@@ -22,10 +22,20 @@ public final class Settings {
         } catch (IOException firstRun) { }
         if (p.getProperty("secret") == null) p.setProperty("secret", hex(32));
         if (p.getProperty("pin") == null) p.setProperty("pin", digits());
+        if (p.getProperty("relayKey") == null) p.setProperty("relayKey", hex(32));
+        if (p.getProperty("password") == null) p.setProperty("password", letters());
         save();
     }
 
     private String digits() { return String.format(java.util.Locale.US, "%06d", random.nextInt(1000000)); }
+
+    /** 12 letters and digits that are hard to misread: far too many combinations to guess. */
+    private String letters() {
+        String a = "abcdefghjkmnpqrstuvwxyz23456789";
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < 12; i++) s.append(i > 0 && i % 4 == 0 ? "-" : "").append(a.charAt(random.nextInt(a.length())));
+        return s.toString();
+    }
 
     String hex(int bytes) {
         byte[] b = new byte[bytes];
@@ -53,6 +63,39 @@ public final class Settings {
     public int fps() { return num("fps", 15); }
     public boolean front() { return "front".equals(p.getProperty("facing")); }
     public int rotate() { return num("rotate", 0); }
+    /** Focus position chosen by hand, from 0 (far) to 1 (near), or -1 for automatic. */
+    public float focus() {
+        try { return Math.max(-1, Math.min(1, Float.parseFloat(p.getProperty("focus", "-1")))); } catch (NumberFormatException e) { return -1; }
+    }
+
+    public void setFocus(float position) {
+        p.setProperty("focus", String.valueOf(position));
+        save();
+    }
+
+    /** Whether to look for people in the area. */
+    public boolean watch() { return "1".equals(p.getProperty("watch")); }
+
+    /** Alert for anyone, or only for khaki clothing. */
+    public boolean alertAnyone() { return "anyone".equals(p.getProperty("alert")); }
+
+    /** The watched area as filmed: left, top, width and height as fractions of the picture. */
+    public float[] zone() {
+        float[] z = {0, 0, 1, 1};
+        String[] s = p.getProperty("zone", "").split(",");
+        try {
+            if (s.length == 4) for (int i = 0; i < 4; i++) z[i] = Float.parseFloat(s[i]);
+        } catch (NumberFormatException e) { return new float[] {0, 0, 1, 1}; }
+        return z;
+    }
+
+    private static boolean goodZone(String v) {
+        if (!v.matches("[01](\\.\\d{1,5})?(,[01](\\.\\d{1,5})?){3}")) return false;
+        String[] s = v.split(",");
+        float x = Float.parseFloat(s[0]), y = Float.parseFloat(s[1]), w = Float.parseFloat(s[2]), h = Float.parseFloat(s[3]);
+        return w >= .03f && h >= .03f && x + w <= 1.0005f && y + h <= 1.0005f;
+    }
+
     /** Whether the owner's Tailscale devices may connect from outside the home network. */
     public boolean away() { return "1".equals(p.getProperty("away")); }
     public boolean record() { return !"0".equals(p.getProperty("record")); }
@@ -71,6 +114,31 @@ public final class Settings {
     public int bitrate() {
         int base = quality() >= 1080 ? 4000000 : quality() >= 720 ? 2000000 : 1000000;
         return fps() >= 24 ? base * 7 / 5 : base;
+    }
+
+    /** Identifies this phone to its relay. Never shown. */
+    String relayKey() { return p.getProperty("relayKey"); }
+
+    /** Address of the relay for watching from outside, or empty. */
+    public String relayUrl() { return p.getProperty("relay", ""); }
+
+    /** Password for signing in through the relay, where a PIN would be too easy to guess. */
+    public String password() { return p.getProperty("password"); }
+
+    public void newPassword() {
+        p.setProperty("password", letters());
+        save();
+    }
+
+    /** Takes an address as people paste it. Returns false if it is not one. */
+    public boolean setRelay(String url) {
+        url = url.trim().toLowerCase(java.util.Locale.US).replaceAll("/+$", "");
+        if (!url.isEmpty() && !url.contains("://")) url = "https://" + url;
+        if (!url.isEmpty() && !url.matches("https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}")
+                && !(Relay.allowPlain && url.startsWith("http://127.0.0.1:"))) return false;
+        p.setProperty("relay", url);
+        save();
+        return true;
     }
 
     public void newPin() {
@@ -98,11 +166,14 @@ public final class Settings {
             else if (k.equals("fps")) ok = in(n, 10, 15, 24, 30);
             else if (k.equals("facing")) ok = v.equals("back") || v.equals("front");
             else if (k.equals("rotate")) ok = in(n, 0, 90, 180, 270);
-            else if (k.equals("record") || k.equals("away")) ok = in(n, 0, 1);
+            else if (k.equals("record") || k.equals("away") || k.equals("watch")) ok = in(n, 0, 1);
             else if (k.equals("clip")) ok = in(n, 1, 2, 5, 10, 15, 30, 60);
             else if (k.equals("pause")) ok = in(n, 0, 1, 2, 5, 10, 15, 30, 60);
+            else if (k.equals("alert")) ok = v.equals("khaki") || v.equals("anyone");
+            else if (k.equals("zone")) ok = goodZone(v);
             else if (k.equals("limit")) ok = n >= 512 && n <= 2048 * 1024;
             else ok = false;
+            if (ok && k.equals("facing") && !v.equals(p.getProperty(k, "back"))) p.setProperty("focus", "-1");    // another lens
             if (ok) p.setProperty(k, v);
         }
         save();
